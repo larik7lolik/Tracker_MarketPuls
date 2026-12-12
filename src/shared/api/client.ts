@@ -58,6 +58,93 @@ export async function fetchRating(period: RatingPeriod): Promise<RatingEntry[] |
   return data?.entries ?? null;
 }
 
+/* ---------- KPI (экран «KPI подробно» + дашборд, ТЗ §4 модуль 2) ---------- */
+
+export interface KpiSeriesPoint {
+  date: string;
+  label: string;
+  clicks: number;
+  payments: number;
+  revenue: number;
+}
+
+/** Снимок KPI с сервера: итоги, окно сравнения и точечный ряд графика. */
+export interface KpiSnapshot {
+  telegramId: number;
+  company: string;
+  period: string;
+  clicks: number;
+  uniqueClicks: number;
+  payments: number;
+  revenue: number;
+  conversion: number;
+  avgCheck: number;
+  xp: number;
+  plan: { company?: string; period?: string; clicks: number; revenue: number } | null;
+  prev: { clicks: number; uniqueClicks: number; payments: number; revenue: number };
+  series: KpiSeriesPoint[];
+}
+
+/**
+ * KPI маркетолога с сервера (ТЗ §4.2: период, сравнение с прошлым, график).
+ * null → профиль не найден или API недоступен, фронт работает на моках.
+ */
+export async function fetchKpi(input: {
+  telegramId: number;
+  period?: FixedPeriod | "custom";
+  /** yyyy-mm-dd — только для произвольного периода */
+  from?: string;
+  to?: string;
+}): Promise<KpiSnapshot | null> {
+  const params = new URLSearchParams({ telegram_id: String(input.telegramId) });
+  if (input.from && input.to) {
+    params.set("from", input.from);
+    params.set("to", input.to);
+  } else {
+    params.set("period", input.period ?? "week");
+  }
+  return request<KpiSnapshot>(`/kpi?${params.toString()}`);
+}
+
+/**
+ * Ручной ввод данных (ТЗ §8): click/payment — количество (count),
+ * revenue — сумма в ₽. false → API недоступен, считаем локально.
+ */
+export async function postKpi(input: {
+  telegramId: number;
+  type: "click" | "payment" | "revenue";
+  value: number;
+}): Promise<boolean> {
+  const body =
+    input.type === "revenue"
+      ? { telegram_id: input.telegramId, event_type: "revenue", amount: input.value }
+      : {
+          telegram_id: input.telegramId,
+          event_type: input.type,
+          amount: 0,
+          count: Math.min(200, Math.max(1, Math.round(input.value))),
+        };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(`${API_BASE}/api/v1/kpi`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${authToken()}`,
+      },
+      body: JSON.stringify(body),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /* ---------- Админ-панель (планы KPI, ТЗ §10) ---------- */
 
 const ADMIN_TOKEN = import.meta.env.VITE_ADMIN_TOKEN ?? "admin-dev-token";

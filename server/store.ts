@@ -8,7 +8,7 @@
  * и восстанавливаются из неё при старте (production-режим).
  */
 import * as db from "./db/postgres";
-import { seedUsers, type SeedUser } from "./seed";
+import { seedUsers, type PeriodMetrics, type PrevMetrics, type SeedUser } from "./seed";
 
 export type EventType = "click" | "payment" | "revenue";
 export type FixedPeriod = "day" | "week" | "month";
@@ -113,11 +113,8 @@ export function applyEvent(event: ExternalKpiEvent): ApplyResult {
       position: "Стажёр-маркетолог",
       referralLink: event.referral_link,
       company,
-      base: {
-        day: { clicks: 0, uniqueClicks: 0, payments: 0, revenue: 0, xp: 0 },
-        week: { clicks: 0, uniqueClicks: 0, payments: 0, revenue: 0, xp: 0 },
-        month: { clicks: 0, uniqueClicks: 0, payments: 0, revenue: 0, xp: 0 },
-      },
+      base: emptyBase(),
+      prev: emptyPrev(),
     };
     users.set(key, created);
     void db
@@ -179,10 +176,26 @@ export interface NewUserInput {
   company?: string;
 }
 
+const zeroMetrics = (): PeriodMetrics => ({
+  clicks: 0,
+  uniqueClicks: 0,
+  payments: 0,
+  revenue: 0,
+  xp: 0,
+});
+
+const zeroPrev = (): PrevMetrics => ({ clicks: 0, payments: 0, revenue: 0 });
+
 const emptyBase = (): SeedUser["base"] => ({
-  day: { clicks: 0, uniqueClicks: 0, payments: 0, revenue: 0, xp: 0 },
-  week: { clicks: 0, uniqueClicks: 0, payments: 0, revenue: 0, xp: 0 },
-  month: { clicks: 0, uniqueClicks: 0, payments: 0, revenue: 0, xp: 0 },
+  day: zeroMetrics(),
+  week: zeroMetrics(),
+  month: zeroMetrics(),
+});
+
+const emptyPrev = (): SeedUser["prev"] => ({
+  day: zeroPrev(),
+  week: zeroPrev(),
+  month: zeroPrev(),
 });
 
 export function createUser(
@@ -217,6 +230,7 @@ export function createUser(
     company,
     avatar: null,
     base: emptyBase(),
+    prev: emptyPrev(),
   };
 
   users.set(key, user);
@@ -287,10 +301,11 @@ export function restoreState(
       company,
       avatar: row.avatar ?? null,
       base: {
-        day: { clicks: 0, uniqueClicks: 0, payments: 0, revenue: 0, xp: 0 },
-        week: { clicks: 0, uniqueClicks: 0, payments: 0, revenue: 0, xp: 0 },
-        month: { clicks: 0, uniqueClicks: 0, payments: 0, revenue: 0, xp: 0 },
+        day: zeroMetrics(),
+        week: zeroMetrics(),
+        month: zeroMetrics(),
       },
+      prev: emptyPrev(),
     });
   }
 
@@ -337,6 +352,15 @@ export function snapshot(): {
 
 /* ---------- KPI ---------- */
 
+export interface KpiSeriesPoint {
+  /** yyyy-mm-dd — день точки (для почасового графика — дата часа) */
+  date: string;
+  label: string;
+  clicks: number;
+  payments: number;
+  revenue: number;
+}
+
 export interface KpiSnapshot {
   telegramId: number;
   company: string;
@@ -349,6 +373,79 @@ export interface KpiSnapshot {
   avgCheck: number;
   xp: number;
   plan: Plan | null;
+  /** Прошлый период — для сравнения «к прошлому» (ТЗ §4.2) */
+  prev: { clicks: number; uniqueClicks: number; payments: number; revenue: number };
+  /** Динамика внутри периода — график экрана KPI */
+  series: KpiSeriesPoint[];
+}
+
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+const WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+
+/* Формы распределения базовых (seed) показателей по точкам графика:
+   реальные события всегда попадают в свою фактическую точку,
+   а база распределяется пропорционально «типичному» дню/часу. */
+const HOUR_SHAPE = [2, 1, 1, 1, 1, 1, 2, 4, 8, 12, 14, 13, 12, 14, 16, 17, 18, 19, 20, 18, 15, 10, 6, 3];
+const WEEKDAY_SHAPE = [168, 192, 147, 213, 226, 154, 148];
+const MONTH_WEEK_SHAPE = [1_086, 1_242, 1_318, 1_174];
+
+type Bucketing =
+  | { kind: "hour"; count: number; start: number }
+  | { kind: "weekday"; count: number; start: number }
+  | { kind: "day"; count: number; start: number }
+  | { kind: "week"; count: number; start: number };
+
+/** Делит total по весам так, чтобы сумма частей равнялась total (наибольшие остатки). */
+function distribute(total: number, weights: number[]): number[] {
+  const sum = weights.reduce((a, b) => a + b, 0);
+  if (total <= 0 || sum <= 0) return weights.map(() => 0);
+  const exact = weights.map((w) => (total * w) / sum);
+  const parts = exact.map((v) => Math.floor(v));
+  let rest = total - parts.reduce((a, b) => a + b, 0);
+  const order = exact
+    .map((v, i) => ({ i, frac: v - Math.floor(v) }))
+    .sort((a, b) => b.frac - a.frac);
+  for (let k = 0; rest > 0 && order.length > 0; k = (k + 1) % order.length) {
+    parts[order[k].i] += 1;
+    rest -= 1;
+  }
+  return parts;
+}
+
+function isoDate(ts: number): string {
+  const d = new Date(ts);
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
+
+function weekdayIndex(ts: number): number {
+  const w = new Date(ts).getDay();
+  return w === 0 ? 6 : w - 1;
+}
+
+function bucketLabel(b: Bucketing, i: number): string {
+  if (b.kind === "hour") return `${String(i).padStart(2, "0")}:00`;
+  if (b.kind === "weekday") return WEEKDAYS[i] ?? "";
+  if (b.kind === "week") return `${i + 1} нед`;
+  const d = new Date(b.start + i * DAY_MS);
+  return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function bucketWeights(b: Bucketing): number[] {
+  if (b.kind === "hour") return HOUR_SHAPE.slice(0, b.count);
+  if (b.kind === "weekday") return WEEKDAY_SHAPE.slice(0, b.count);
+  if (b.kind === "week") {
+    return Array.from({ length: b.count }, (_, i) => MONTH_WEEK_SHAPE[Math.min(i, MONTH_WEEK_SHAPE.length - 1)]);
+  }
+  return Array.from({ length: b.count }, (_, i) => WEEKDAY_SHAPE[weekdayIndex(b.start + i * DAY_MS)]);
+}
+
+function bucketIndex(b: Bucketing, ts: number): number {
+  const step = b.kind === "hour" ? HOUR_MS : b.kind === "week" ? 7 * DAY_MS : DAY_MS;
+  const raw = Math.floor((ts - b.start) / step);
+  return Math.min(b.count - 1, Math.max(0, raw));
 }
 
 /** Итоги маркетолога: база + события за период (или произвольный диапазон). */
@@ -361,30 +458,79 @@ export function getKpi(
   const user = users.get(userKey(company, telegramId));
   if (!user) return null;
 
-  let base: SeedUser["base"]["day"];
+  const now = Date.now();
+  let base: PeriodMetrics;
+  let prevBase: PrevMetrics;
   let from: number;
   let to = Number.POSITIVE_INFINITY;
+  let prevFrom: number;
+  let prevTo: number;
+  let buckets: Bucketing;
+  let fixedPeriod: FixedPeriod;
 
   if (period === "custom" && range) {
     /* Произвольный период: база пропорционально дням (month-база / 30).
        range.to — конец дня, поэтому сутки = разница + 1мс. */
-    const days = Math.max(1, Math.round((range.to - range.from + 1) / 86_400_000));
+    const days = Math.max(1, Math.round((range.to - range.from + 1) / DAY_MS));
     const factor = days / 30;
-    const month = user.base.month;
-    base = {
-      clicks: Math.round(month.clicks * factor),
-      uniqueClicks: Math.round(month.uniqueClicks * factor),
-      payments: Math.round(month.payments * factor),
-      revenue: Math.round(month.revenue * factor),
-      xp: Math.round(month.xp * factor),
-    };
+    const scale = (m: PeriodMetrics): PeriodMetrics => ({
+      clicks: Math.round(m.clicks * factor),
+      uniqueClicks: Math.round(m.uniqueClicks * factor),
+      payments: Math.round(m.payments * factor),
+      revenue: Math.round(m.revenue * factor),
+      xp: Math.round(m.xp * factor),
+    });
+    const scalePrev = (m: PrevMetrics): PrevMetrics => ({
+      clicks: Math.round(m.clicks * factor),
+      payments: Math.round(m.payments * factor),
+      revenue: Math.round(m.revenue * factor),
+    });
+    base = scale(user.base.month);
+    prevBase = scalePrev(user.prev.month);
     from = range.from;
     to = range.to;
+    const len = range.to - range.from + 1;
+    prevFrom = range.from - len;
+    prevTo = range.from - 1;
+    buckets = { kind: "day", count: days, start: range.from };
+    fixedPeriod = "week";
   } else {
-    const fixed: FixedPeriod = period === "custom" ? "week" : period;
-    base = user.base[fixed];
-    from = periodStart(fixed);
+    fixedPeriod = period === "custom" ? "week" : period;
+    base = user.base[fixedPeriod];
+    prevBase = user.prev[fixedPeriod];
+    from = periodStart(fixedPeriod);
+
+    if (fixedPeriod === "day") {
+      const hours = Math.max(1, Math.min(24, Math.floor((now - from) / HOUR_MS) + 1));
+      buckets = { kind: "hour", count: hours, start: from };
+      prevFrom = from - DAY_MS;
+      prevTo = from - 1;
+    } else if (fixedPeriod === "week") {
+      const days = Math.max(1, Math.min(7, Math.floor((now - from) / DAY_MS) + 1));
+      buckets = { kind: "weekday", count: days, start: from };
+      prevFrom = from - 7 * DAY_MS;
+      prevTo = from - 1;
+    } else {
+      const cursor = new Date(from);
+      cursor.setHours(0, 0, 0, 0);
+      const monthDays = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0).getDate();
+      const days = Math.max(1, Math.min(monthDays, Math.floor((now - from) / DAY_MS) + 1));
+      buckets = { kind: "week", count: Math.ceil(days / 7), start: from };
+      cursor.setDate(1);
+      cursor.setMonth(cursor.getMonth() - 1);
+      prevFrom = cursor.getTime();
+      prevTo = from - 1;
+    }
   }
+
+  /* Текущее окно: база + события (сумма series всегда равна итогам) */
+  const weights = bucketWeights(buckets);
+  const baseClicks = distribute(base.clicks, weights);
+  const basePayments = distribute(base.payments, weights);
+  const baseRevenue = distribute(base.revenue, weights);
+  const evClicks = new Array<number>(buckets.count).fill(0);
+  const evPayments = new Array<number>(buckets.count).fill(0);
+  const evRevenue = new Array<number>(buckets.count).fill(0);
 
   let clicks = base.clicks;
   let payments = base.payments;
@@ -394,16 +540,46 @@ export function getKpi(
   for (const e of events) {
     if (e.telegramId !== telegramId || e.company !== company) continue;
     if (e.ts < from || e.ts > to) continue;
-    if (e.eventType === "click") clicks += 1;
+    const idx = bucketIndex(buckets, e.ts);
+    if (e.eventType === "click") {
+      clicks += 1;
+      evClicks[idx] += 1;
+    }
     if (e.eventType === "payment") {
       payments += 1;
       revenue += e.amount;
+      evPayments[idx] += 1;
+      evRevenue[idx] += e.amount;
     }
-    if (e.eventType === "revenue") revenue += e.amount;
+    if (e.eventType === "revenue") {
+      revenue += e.amount;
+      evRevenue[idx] += e.amount;
+    }
     xp += xpFor(e.eventType, e.amount);
   }
 
-  const fixedPeriod: FixedPeriod = period === "custom" ? "week" : period;
+  /* Прошлое окно — для Δ% */
+  let prevClicks = prevBase.clicks;
+  let prevPayments = prevBase.payments;
+  let prevRevenue = prevBase.revenue;
+  for (const e of events) {
+    if (e.telegramId !== telegramId || e.company !== company) continue;
+    if (e.ts < prevFrom || e.ts > prevTo) continue;
+    if (e.eventType === "click") prevClicks += 1;
+    if (e.eventType === "payment") {
+      prevPayments += 1;
+      prevRevenue += e.amount;
+    }
+    if (e.eventType === "revenue") prevRevenue += e.amount;
+  }
+
+  const series: KpiSeriesPoint[] = Array.from({ length: buckets.count }, (_, i) => ({
+    date: isoDate(buckets.start + (buckets.kind === "hour" ? i * HOUR_MS : buckets.kind === "week" ? i * 7 * DAY_MS : i * DAY_MS)),
+    label: bucketLabel(buckets, i),
+    clicks: baseClicks[i] + evClicks[i],
+    payments: basePayments[i] + evPayments[i],
+    revenue: baseRevenue[i] + evRevenue[i],
+  }));
 
   return {
     telegramId,
@@ -417,6 +593,13 @@ export function getKpi(
     avgCheck: payments > 0 ? revenue / payments : 0,
     xp,
     plan: plans.get(`${company}:${fixedPeriod}`) ?? null,
+    prev: {
+      clicks: prevClicks,
+      uniqueClicks: Math.round(prevClicks * 0.78),
+      payments: prevPayments,
+      revenue: prevRevenue,
+    },
+    series,
   };
 }
 

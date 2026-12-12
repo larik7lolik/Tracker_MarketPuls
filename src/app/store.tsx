@@ -10,7 +10,7 @@ import {
 } from "react";
 import { resolveTelegramUser, tg } from "@/shared/api/telegram";
 import { loginWithTelegram } from "@/shared/api/auth";
-import { uploadAvatar } from "@/shared/api/client";
+import { fetchKpi, postKpi, uploadAvatar, type KpiSnapshot } from "@/shared/api/client";
 import { addDaysIso, daysBetween, todayIso } from "@/shared/lib/date";
 import { mockBonuses, mockDaily, mockRefLinks, mockTotals, mockUser, mockXp } from "@/entities/mocks";
 import type {
@@ -79,6 +79,43 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 const zeroAdjust: Adjust = { clicks: 0, payments: 0, revenue: 0 };
 
+/** Итоги из снимка API: план берём с сервера, иначе — демо-значения. */
+function snapshotTotals(
+  snap: KpiSnapshot,
+  fallbackPlan: { clicks: number; revenue: number },
+): KpiTotals {
+  const prev = snap.prev ?? {
+    clicks: snap.clicks,
+    uniqueClicks: snap.uniqueClicks,
+    payments: snap.payments,
+    revenue: snap.revenue,
+  };
+  return {
+    clicks: snap.clicks,
+    uniqueClicks: snap.uniqueClicks,
+    payments: snap.payments,
+    revenue: snap.revenue,
+    prev: {
+      clicks: prev.clicks,
+      payments: prev.payments,
+      revenue: prev.revenue,
+    },
+    plan: snap.plan
+      ? { clicks: snap.plan.clicks, revenue: snap.plan.revenue }
+      : fallbackPlan,
+  };
+}
+
+/** Точки графика из снимка API. */
+function snapshotSeries(snap: KpiSnapshot): MetricPoint[] {
+  return (snap.series ?? []).map(({ label, clicks, payments, revenue }) => ({
+    label,
+    clicks,
+    payments,
+    revenue,
+  }));
+}
+
 export function AppProvider({ children }: { children: ReactNode }) {
   const tgUser = resolveTelegramUser();
 
@@ -100,6 +137,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     to: todayIso(),
   }));
   const [adjust, setAdjust] = useState<Adjust>(zeroAdjust);
+  /* KPI из API: текущий период и неделя для дашборда (null → моки) */
+  const [live, setLive] = useState<{ key: string; totals: KpiTotals; series: MetricPoint[] } | null>(null);
+  const [liveWeek, setLiveWeek] = useState<{ totals: KpiTotals; series: MetricPoint[]; xp: number } | null>(null);
+  const [kpiVersion, setKpiVersion] = useState(0);
   const [bonuses, setBonuses] = useState<Bonus[]>(mockBonuses);
   const [refLinks, setRefLinks] = useState<RefLink[]>(mockRefLinks);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -131,6 +172,65 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const dismissToast = useCallback(() => setToast(null), []);
+
+  /* Ключ выбранного периода: для произвольного — диапазон дат */
+  const rangeKey = period === "custom" ? `${range.from}:${range.to}` : period;
+
+  /* KPI выбранного периода из API (ТЗ §4.2): итоги, сравнение с прошлым, график */
+  useEffect(() => {
+    let cancelled = false;
+    const days = Math.max(1, daysBetween(range.from, range.to));
+    const fallbackPlan =
+      period === "custom"
+        ? { clicks: 250 * days, revenue: 30_000 * days }
+        : mockTotals[period].plan;
+
+    fetchKpi(
+      period === "custom"
+        ? { telegramId: user.id, from: range.from, to: range.to }
+        : { telegramId: user.id, period },
+    ).then((raw) => {
+      if (cancelled) return;
+      /* защита от устаревшего/неполного ответа API → моки */
+      const snap = raw && typeof raw.clicks === "number" ? raw : null;
+      setLive((prev) => {
+        if (snap) {
+          return {
+            key: rangeKey,
+            totals: snapshotTotals(snap, fallbackPlan),
+            series: snapshotSeries(snap),
+          };
+        }
+        /* API недоступен: оставляем последние удачные данные этого периода */
+        return prev && prev.key === rangeKey ? prev : null;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [rangeKey, period, range, user.id, telegramAuthed, kpiVersion]);
+
+  /* Неделя — для дашборда (не зависит от выбранного периода) */
+  useEffect(() => {
+    let cancelled = false;
+    fetchKpi({ telegramId: user.id, period: "week" }).then((raw) => {
+      if (cancelled) return;
+      const snap = raw && typeof raw.clicks === "number" ? raw : null;
+      setLiveWeek((prev) => {
+        if (!snap) return prev;
+        return {
+          totals: snapshotTotals(snap, mockTotals.week.plan),
+          series: snapshotSeries(snap),
+          xp: typeof snap.xp === "number" ? snap.xp : mockXp,
+        };
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user.id, telegramAuthed, kpiVersion]);
 
   const notify = useCallback(
     (text: string, tone: ToastMessage["tone"] = "success") => {
@@ -178,19 +278,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [range]);
 
+  /* Живые данные текущего периода (null, если ещё загружены или API недоступен) */
+  const liveCurrent = live && live.key === rangeKey ? live : null;
+
   const totals = useMemo<KpiTotals>(
-    () => withAdjust(period === "custom" ? rangeTotals : mockTotals[period]),
-    [period, rangeTotals, adjust],
+    () =>
+      withAdjust(
+        liveCurrent?.totals ?? (period === "custom" ? rangeTotals : mockTotals[period]),
+      ),
+    [liveCurrent, period, rangeTotals, adjust],
   );
 
   const weekTotals = useMemo<KpiTotals>(
-    () => withAdjust(mockTotals.week),
-    [adjust],
+    () => withAdjust(liveWeek?.totals ?? mockTotals.week),
+    [liveWeek, adjust],
   );
 
   const series = useMemo<MetricPoint[]>(() => {
-    const base: MetricPoint[] =
-      period === "custom"
+    const base: MetricPoint[] = liveCurrent
+      ? liveCurrent.series
+      : period === "custom"
         ? mockDaily
             .filter((p) => p.date >= range.from && p.date <= range.to)
             .map(({ label, clicks, payments, revenue }) => ({ label, clicks, payments, revenue }))
@@ -206,10 +313,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       revenue: last.revenue + adjust.revenue,
     };
     return updated;
-  }, [period, range, adjust]);
+  }, [liveCurrent, period, range, adjust]);
 
   const weekSeries = useMemo<MetricPoint[]>(() => {
-    const base = mockSeries.week;
+    const base = liveWeek ? liveWeek.series : mockSeries.week;
     const last = base[base.length - 1];
     const updated = [...base];
     updated[base.length - 1] = {
@@ -219,25 +326,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       revenue: last.revenue + adjust.revenue,
     };
     return updated;
-  }, [adjust]);
+  }, [liveWeek, adjust]);
 
   /* XP по правилам ТЗ §4.2: 1 переход = 1 XP, 1 оплата = 10 XP, 1000 ₽ = 5 XP */
-  const xp = useMemo(
-    () =>
-      Math.round(
-        mockXp + adjust.clicks * 1 + adjust.payments * 10 + (adjust.revenue / 1000) * 5,
-      ),
-    [adjust],
-  );
+  const xp = useMemo(() => {
+    const adjustXp = adjust.clicks * 1 + adjust.payments * 10 + (adjust.revenue / 1000) * 5;
+    return Math.round((liveWeek ? liveWeek.xp : mockXp) + adjustXp);
+  }, [liveWeek, adjust]);
 
   const addManualEntry = useCallback<AppContextValue["addManualEntry"]>(
     (type, value) => {
       if (!Number.isFinite(value) || value <= 0) return;
-      setAdjust((prev) => ({
-        clicks: prev.clicks + (type === "click" ? value : 0),
-        payments: prev.payments + (type === "payment" ? value : 0),
-        revenue: prev.revenue + (type === "revenue" ? value : 0),
-      }));
 
       const messages: Record<typeof type, string> = {
         click: `📈 +${value} переходов в KPI. Отличная работа!`,
@@ -245,8 +344,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
         revenue: `💰 +${new Intl.NumberFormat("ru-RU").format(value)} ₽ к выручке!`,
       };
       notify(messages[type]);
+
+      /* Данные уходят на сервер → перечитываем KPI;
+         API недоступен — считаем локально (демо-режим) */
+      void postKpi({ telegramId: user.id, type, value }).then((ok) => {
+        if (ok) {
+          setKpiVersion((v) => v + 1);
+          return;
+        }
+        setAdjust((prev) => ({
+          clicks: prev.clicks + (type === "click" ? value : 0),
+          payments: prev.payments + (type === "payment" ? value : 0),
+          revenue: prev.revenue + (type === "revenue" ? value : 0),
+        }));
+      });
     },
-    [notify],
+    [notify, user.id],
   );
 
   const claimBonus = useCallback<AppContextValue["claimBonus"]>(

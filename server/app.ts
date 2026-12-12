@@ -241,30 +241,42 @@ app.get("/api/v1/kpi", requireAuth, (req, res) => {
 });
 
 app.post("/api/v1/kpi", requireAuth, (req, res) => {
-  const { telegram_id, event_type, amount } = req.body ?? {};
-  const result = applyEvent({
+  const { telegram_id, event_type, amount, count } = req.body ?? {};
+  /* count — сколько событий принять за раз (ручной ввод: «10 переходов») */
+  const times = Math.min(200, Math.max(1, Math.floor(Number(count ?? 1)) || 1));
+  const payload = {
     telegram_id: Number(telegram_id),
     event_type,
     amount: Number(amount ?? 0),
     timestamp: new Date().toISOString(),
     company_id: companyOf(req),
-  });
-  if (!result.ok) {
-    res.status(400).json({ error: result.error });
-    return;
+  };
+
+  let xpGained = 0;
+  let xpBefore: number | undefined;
+  let xpAfter: number | undefined;
+  for (let i = 0; i < times; i += 1) {
+    const result = applyEvent(payload);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    xpGained += result.xpGained ?? 0;
+    xpBefore ??= result.xpBefore;
+    xpAfter = result.xpAfter;
   }
 
   if (Number.isFinite(Number(telegram_id)) && event_type === "payment") {
     void notifyOnEvent({
       telegramId: Number(telegram_id),
       eventType: "payment",
-      amount: Number(amount ?? 0),
-      xpBefore: result.xpBefore ?? 0,
-      xpAfter: result.xpAfter ?? 0,
+      amount: Number(amount ?? 0) * times,
+      xpBefore: xpBefore ?? 0,
+      xpAfter: xpAfter ?? 0,
     });
   }
 
-  res.status(201).json({ created: true, xp_gained: result.xpGained });
+  res.status(201).json({ created: true, xp_gained: xpGained, count: times });
 });
 
 /* ---------- Рейтинг (ТЗ: экран «Рейтинг») — кэш 60 с ---------- */
