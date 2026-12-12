@@ -21,6 +21,9 @@
  * Multi-tenant: заголовок X-Company-Id (по умолчанию "default").
  * Rate limiting: общий 300/мин, webhook 120/мин, auth 10/мин (ТЗ §10).
  */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { apiToken, isAuthorized, signJwt, verifyJwtPayload } from "./auth";
@@ -456,6 +459,23 @@ app.delete("/api/v1/admin/users/:id", requireAuth, requireAdmin, (req, res) => {
   });
   res.json({ ok: true, telegramId });
 });
+
+/* ---------- Статика мини-аппа (прод-режим: Express отдаёт dist/) ----------
+   В dev фронт поднимает Vite (отдельный порт, прокси /api → сюда),
+   в прод (Railway и т.п.) оба живут в одном origin — относительные
+   пути /api работают без дополнительной настройки. */
+const distDir = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../dist",
+);
+
+if (fs.existsSync(path.join(distDir, "index.html"))) {
+  app.use(express.static(distDir));
+  /* SPA-fallback: любой GET вне /api → index.html (роутинг HashRouter) */
+  app.get(/^\/(?!api\/).*/, (_req, res) => {
+    res.sendFile(path.join(distDir, "index.html"));
+  });
+}
 
 /* ---------- 404 и обработка ошибок ---------- */
 app.use((_req, res) => {

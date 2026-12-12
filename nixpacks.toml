@@ -1,0 +1,16 @@
+# Nixpacks: сборка и запуск MarketPulse на Railway.
+# Один сервис отдаёт и API, и фронт (Express раздаёт dist/).
+
+[phases.setup]
+nixPkgs = ["nodejs_22"]
+
+# dev-зависимости нужны на сборке (typescript, vite, tailwind)
+[phases.install]
+cmds = ["npm ci --include=dev"]
+
+# tsc (typecheck) + vite build → dist/
+[phases.build]
+cmds = ["npm run build"]
+
+[start]
+cmd = "npm start"
