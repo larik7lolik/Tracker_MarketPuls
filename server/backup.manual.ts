@@ -1,4 +1,5 @@
 /** Ручной запуск бэкапа: npm run backup */
+import "dotenv/config";
 import { runBackup } from "./backup";
 
 void runBackup().then((file) => {

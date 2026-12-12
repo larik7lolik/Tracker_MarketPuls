@@ -1,4 +1,5 @@
 /** Точка входа API-сервера MarketPulse. */
+import "dotenv/config"; // первым: читает .env до инициализации остальных модулей
 import { app } from "./app";
 import { scheduleBackups } from "./backup";
 import { initDatabase, loadEvents, loadPlans, loadUsers } from "./db/postgres";

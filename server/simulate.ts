@@ -4,6 +4,8 @@
  *
  * Запуск:  npm run server:simulate   (сервер должен быть запущен)
  */
+import "dotenv/config";
+
 const API = process.env.MP_API_URL ?? "http://localhost:3001";
 const TOKEN = process.env.MP_API_TOKEN ?? "dev-token";
 const TELEGRAM_ID = Number(process.env.MP_TELEGRAM_ID ?? 884213675);
