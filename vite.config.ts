@@ -12,6 +12,9 @@ export default defineConfig({
   },
   server: {
     host: true,
+    /* Разрешаем Host от HTTPS-туннеля cloudflared (иначе Vite 6
+       отдаёт 403 "Blocked request"). Только для dev-сервера. */
+    allowedHosts: true,
     /* Прокси API → Express-сервер: работает и в браузере,
        и внутри Telegram (через HTTPS-туннель cloudflared). */
     proxy: {
