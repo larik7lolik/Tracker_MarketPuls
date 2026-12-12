@@ -53,11 +53,17 @@ npm run preview        # предпросмотр сборки
 
 **Переменные окружения** (задаются в дашборде Railway, не в `.env`):
 `MP_BOT_TOKEN` (обязательно — включает HMAC-валидацию initData),
-`MP_API_TOKEN`, `MP_ADMIN_TOKEN`, `MP_JWT_SECRET` (случайная строка).
+`MP_API_TOKEN`, `MP_ADMIN_TOKEN`, `MP_JWT_SECRET` (случайная строка),
+`DATABASE_URL` = `${{Postgres.DATABASE_URL}}` (ссылка на сервис Postgres
+в том же окружении).
 
-> ⚠️ Хранилище сейчас **in-memory** — при рестарте/редеплое данные
-> (пользователи, KPI) сбрасываются к seed. Постоянное хранение —
-> PostgreSQL как плагин Railway (`DATABASE_URL` подхватывается автоматически).
+**Хранилище**: сервис **Postgres** в проекте Railway → схема создаётся
+автоматически при старте (`server/db/postgres.ts`), данные переживают
+рестарты и редеплои. Без `DATABASE_URL` (локальная разработка) приложение
+автоматически падает обратно на in-memory хранилище.
+
+Кэш рейтинга и rate-limit — in-memory (`cache: "memory"`); Redis
+не обязателен, пока сервис один.
 
 ## Структура
 
