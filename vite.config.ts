@@ -12,6 +12,14 @@ export default defineConfig({
   },
   server: {
     host: true,
+    /* Прокси API → Express-сервер: работает и в браузере,
+       и внутри Telegram (через HTTPS-туннель cloudflared). */
+    proxy: {
+      "/api": {
+        target: "http://localhost:3001",
+        changeOrigin: true,
+      },
+    },
   },
   build: {
     rollupOptions: {

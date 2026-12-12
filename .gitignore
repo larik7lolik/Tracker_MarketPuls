@@ -14,6 +14,9 @@ dist/
 backups/
 *.log
 
+# Локальные инструменты (cloudflared и т.п.)
+.tools/
+
 # Editor / OS
 .vscode/
 .idea/
