@@ -56,6 +56,8 @@ interface AppContextValue {
   series: MetricPoint[];
   /** Данные за неделю (для дашборда, не зависит от выбранного периода). */
   weekSeries: MetricPoint[];
+  /** true — показатели текущего периода пришли из API, false — демо-данные */
+  kpiLive: boolean;
   xp: number;
   bonuses: Bonus[];
   refLinks: RefLink[];
@@ -317,6 +319,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const weekSeries = useMemo<MetricPoint[]>(() => {
     const base = liveWeek ? liveWeek.series : mockSeries.week;
+    if (base.length === 0) return [];
     const last = base[base.length - 1];
     const updated = [...base];
     updated[base.length - 1] = {
@@ -416,6 +419,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     weekTotals,
     series,
     weekSeries,
+    kpiLive: liveCurrent !== null,
     xp,
     bonuses,
     refLinks,

@@ -46,7 +46,7 @@ function Delta({ value }: { value: number }) {
 
 /** Экран 2: KPI подробно — ТЗ §7 (детальная статистика, фильтры, сравнение с планом). */
 export function KpiPage() {
-  const { period, setPeriod, range, applyRange, totals, series } = useApp();
+  const { period, setPeriod, range, applyRange, totals, series, kpiLive } = useApp();
 
   /* Черновик диапазона дат для произвольного периода (ТЗ §2.3) */
   const [draftFrom, setDraftFrom] = useState(range.from);
@@ -78,8 +78,15 @@ export function KpiPage() {
 
   return (
     <div className="animate-fade-in">
-      <h1 className="text-xl font-bold text-ink">KPI подробно</h1>
-      <p className="mt-0.5 text-sm text-muted">Все показатели и сравнение с планом</p>
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-bold text-ink">KPI подробно</h1>
+          <p className="mt-0.5 text-sm text-muted">Все показатели и сравнение с планом</p>
+        </div>
+        <Badge tone={kpiLive ? "growth" : "muted"} className="mt-1 shrink-0">
+          {kpiLive ? "● live с сервера" : "демо-данные"}
+        </Badge>
+      </div>
 
       {/* Фильтры по периодам (ТЗ §2.3) */}
       <div className="mt-4 flex gap-2">
