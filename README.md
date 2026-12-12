@@ -27,6 +27,38 @@ npm run preview        # предпросмотр сборки
 > автоматически. Если API-сервер запущен — профиль показывает «online», рейтинг
 > берётся живьём с сервера; иначе фронтенд работает на моковых данных.
 
+## Деплой (Railway)
+
+| | |
+|---|---|
+| Приложение (прод) | https://marketpulse-production-2a7b0edf.up.railway.app |
+| Мини-апп в Telegram | https://t.me/marketpluse_kpi_bot/marketpulse |
+| Дашборд | https://railway.com/project/092276f4-119d-4153-9ad3-ac41998cf4e9 |
+
+Один сервис отдаёт и API, и фронт: Express раздаёт собранный `dist/`
+(см. `server/app.ts`), относительные пути `/api` работают в одном origin.
+
+**Сборка** (`nixpacks.toml`): `npm ci --include=dev` → `npm run build`
+(`tsc && vite build`) → `npm start` (`tsx server/index.ts`).
+
+**Авто-деплой**: сервис подключён к GitHub-репозиторию
+`larik7lolik/Tracker_MarketPuls`, ветка `main` — каждый push запускает
+новый деплой.
+
+Ручной деплой:
+
+```powershell
+& ".tools\railway\node_modules\.bin\railway.cmd" up --ci --service marketpulse
+```
+
+**Переменные окружения** (задаются в дашборде Railway, не в `.env`):
+`MP_BOT_TOKEN` (обязательно — включает HMAC-валидацию initData),
+`MP_API_TOKEN`, `MP_ADMIN_TOKEN`, `MP_JWT_SECRET` (случайная строка).
+
+> ⚠️ Хранилище сейчас **in-memory** — при рестарте/редеплое данные
+> (пользователи, KPI) сбрасываются к seed. Постоянное хранение —
+> PostgreSQL как плагин Railway (`DATABASE_URL` подхватывается автоматически).
+
 ## Структура
 
 ```
