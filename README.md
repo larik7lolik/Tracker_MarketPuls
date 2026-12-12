@@ -108,8 +108,8 @@ server/              # REST API + webhook (ТЗ §5, «Этап 2»)
 | Метод | Маршрут | Назначение |
 |-------|---------|------------|
 | `POST` | `/api/v1/external/kpi` | **Webhook** внешних систем (GetCourse, CRM, ZennoPoster) |
-| `GET` | `/api/v1/kpi?telegram_id&period` | KPI маркетолога (day/week/month) |
-| `POST` | `/api/v1/kpi` | Ручной ввод данных |
+| `GET` | `/api/v1/kpi?telegram_id&period` | KPI маркетолога: итоги, `prev` (прошлый период), `series` (точки графика), `plan` |
+| `POST` | `/api/v1/kpi` | Ручной ввод данных (`count` — количество событий, `amount` — сумма ₽) |
 | `GET` | `/api/v1/rating?period` | Рейтинг команды |
 | `GET` | `/api/v1/users/:id/profile` | Профиль (маппинг ссылка ↔ Telegram ID) |
 | `POST` | `/api/v1/auth/token` | Выдача JWT (HS256, 1 час) |
@@ -123,6 +123,22 @@ server/              # REST API + webhook (ТЗ §5, «Этап 2»)
 Произвольный период: `GET /api/v1/kpi?telegram_id=123&from=2026-11-25&to=2026-12-05`.
 Multi-tenant: заголовок `X-Company-Id` (по умолчанию `default`).
 Админ-доступ: `X-Admin-Token` (JWT не даёт админ-доступ — только 403).
+
+Ответ `GET /api/v1/kpi` — источник данных для экранов «Дашборд» и «KPI подробно»:
+
+```json
+{
+  "clicks": 1248, "uniqueClicks": 973, "payments": 34, "revenue": 186400,
+  "conversion": 2.72, "avgCheck": 5482, "xp": 1180,
+  "prev": { "clicks": 1014, "uniqueClicks": 791, "payments": 30, "revenue": 161500 },
+  "plan": { "period": "week", "clicks": 1500, "revenue": 250000 },
+  "series": [ { "date": "2026-12-07", "label": "Пн", "clicks": 168, "payments": 4, "revenue": 21400 } ]
+}
+```
+
+`series` всегда суммируется в итоги периода; для «Сегодня» точки почасовые,
+для недели — по дням (Пн…Вс), для месяца — по неделям, для произвольного
+периода — по дням (ДД.ММ).
 
 Формат webhook — из ТЗ §5.1:
 
