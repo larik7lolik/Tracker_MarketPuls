@@ -1,0 +1,113 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ============================================================
+   MarketPulse design tokens (brandbook: info/brandbook.txt)
+   ============================================================ */
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+  /* Brand palette */
+  --color-primary: #2563eb; /* Primary Blue — доверие, профессионализм */
+  --color-primary-strong: #1d4ed8;
+  --color-growth: #10b981; /* Growth Green — рост, успех, деньги */
+  --color-growth-strong: #059669;
+  --color-warning: #f59e0b; /* Warning — предупреждения */
+  --color-danger: #ef4444; /* Danger — падение показателей */
+  --color-info: #3b82f6; /* Info — информация */
+
+  /* Semantic surfaces */
+  --color-background: #f9fafb; /* Light — фон */
+  --color-card: #ffffff;
+  --color-ink: #1f2937; /* Dark — текст, контраст */
+  --color-muted: #6b7280;
+  --color-border: #e5e7eb;
+
+  /* Shape & elevation */
+  --radius-card: 12px; /* brandbook: border-radius 12px */
+  --shadow-soft: 0 4px 16px rgba(31, 41, 55, 0.06);
+}
+
+/* Dark theme (ТЗ: тёмная и светлая тема) */
+.dark {
+  --color-background: #111827;
+  --color-card: #1f2937;
+  --color-ink: #f9fafb;
+  --color-muted: #9ca3af;
+  --color-border: #374151;
+  --shadow-soft: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    background-color: var(--color-background);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
+  }
+
+  /* KPI numbers: Inter ExtraBold (brandbook) */
+  .kpi-number {
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+  }
+}
+
+/* ============================================================
+   Animations
+   ============================================================ */
+@keyframes mp-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.86;
+  }
+}
+
+@keyframes mp-slide-down {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes mp-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-mp-pulse {
+  animation: mp-pulse 1.6s ease-in-out infinite;
+}
+
+.animate-slide-down {
+  animation: mp-slide-down 0.28s ease-out;
+}
+
+.animate-fade-in {
+  animation: mp-fade-in 0.3s ease-out both;
+}

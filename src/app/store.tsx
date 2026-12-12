@@ -1,0 +1,309 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { resolveTelegramUser, tg } from "@/shared/api/telegram";
+import { uploadAvatar } from "@/shared/api/client";
+import { addDaysIso, daysBetween, todayIso } from "@/shared/lib/date";
+import { mockBonuses, mockDaily, mockRefLinks, mockTotals, mockUser, mockXp } from "@/entities/mocks";
+import type {
+  Bonus,
+  DateRange,
+  KpiPeriod,
+  KpiTotals,
+  MetricPoint,
+  ToastMessage,
+  User,
+} from "@/entities/types";
+import { mockSeries } from "@/entities/mocks";
+
+interface Adjust {
+  clicks: number;
+  payments: number;
+  revenue: number;
+}
+
+interface RefLink {
+  id: string;
+  url: string;
+  source: string;
+  clicks: number;
+}
+
+type Theme = "light" | "dark";
+
+interface AppContextValue {
+  /* Данные */
+  user: User;
+  /** Загруженное фото (dataURL); null → фото Telegram или инициалы */
+  avatar: string | null;
+  setAvatar: (dataUrl: string | null) => void;
+  period: KpiPeriod;
+  setPeriod: (p: KpiPeriod) => void;
+  /** Выбран произвольный диапазон дат (ТЗ §2.3) */
+  range: DateRange;
+  applyRange: (range: DateRange) => void;  totals: KpiTotals;
+  /** Итоги за неделю — всегда для дашборда */
+  weekTotals: KpiTotals;
+  series: MetricPoint[];
+  /** Данные за неделю (для дашборда, не зависит от выбранного периода). */
+  weekSeries: MetricPoint[];
+  xp: number;
+  bonuses: Bonus[];
+  refLinks: RefLink[];
+
+  /* Действия */
+  addManualEntry: (type: "click" | "payment" | "revenue", value: number) => void;
+  claimBonus: (id: string) => void;
+  addRefLink: (url: string, source: string) => void;
+
+  /* UI */
+  toast: ToastMessage | null;
+  notify: (text: string, tone?: ToastMessage["tone"]) => void;
+  dismissToast: () => void;
+  theme: Theme;
+  toggleTheme: () => void;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+const zeroAdjust: Adjust = { clicks: 0, payments: 0, revenue: 0 };
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const tgUser = resolveTelegramUser();
+
+  const user: User = {
+    ...mockUser,
+    id: tgUser.id,
+    firstName: tgUser.first_name,
+    lastName: tgUser.last_name,
+    username: tgUser.username,
+    photoUrl: tgUser.photo_url,
+  };
+
+  const [period, setPeriod] = useState<KpiPeriod>("week");
+  const [avatar, setAvatarState] = useState<string | null>(
+    () => localStorage.getItem("mp-avatar"),
+  );
+  const [range, setRange] = useState<DateRange>(() => ({
+    from: addDaysIso(todayIso(), -13),
+    to: todayIso(),
+  }));
+  const [adjust, setAdjust] = useState<Adjust>(zeroAdjust);
+  const [bonuses, setBonuses] = useState<Bonus[]>(mockBonuses);
+  const [refLinks, setRefLinks] = useState<RefLink[]>(mockRefLinks);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const toastId = useRef(0);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [theme, setTheme] = useState<Theme>(() => {
+    const stored = localStorage.getItem("mp-theme") as Theme | null;
+    if (stored) return stored;
+    return tg?.colorScheme === "dark" ? "dark" : "light";
+  });
+
+  /* Применяем тему к документу */
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    localStorage.setItem("mp-theme", theme);
+  }, [theme]);
+
+  const dismissToast = useCallback(() => setToast(null), []);
+
+  const notify = useCallback(
+    (text: string, tone: ToastMessage["tone"] = "success") => {
+      toastId.current += 1;
+      setToast({ id: toastId.current, text, tone });
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+      toastTimer.current = setTimeout(() => setToast(null), 3500);
+    },
+    [],
+  );
+
+  const withAdjust = (base: KpiTotals): KpiTotals => ({
+    ...base,
+    clicks: base.clicks + adjust.clicks,
+    uniqueClicks: base.uniqueClicks + Math.round(adjust.clicks * 0.8),
+    payments: base.payments + adjust.payments,
+    revenue: base.revenue + adjust.revenue,
+  });
+
+  /* Итоги произвольного периода: сумма дневных точек + окно сравнения */
+  const rangeTotals = useMemo<KpiTotals>(() => {
+    const points = mockDaily.filter((p) => p.date >= range.from && p.date <= range.to);
+    const days = daysBetween(range.from, range.to);
+    const prevFrom = addDaysIso(range.from, -days);
+    const prevPoints = mockDaily.filter((p) => p.date >= prevFrom && p.date < range.from);
+
+    const sum = (arr: typeof points, key: "clicks" | "payments" | "revenue") =>
+      arr.reduce((s, p) => s + p[key], 0);
+
+    const clicks = sum(points, "clicks");
+    const payments = sum(points, "payments");
+    const revenue = sum(points, "revenue");
+    const hasPrev = prevPoints.length > 0;
+    const prevClicks = hasPrev ? sum(prevPoints, "clicks") : clicks;
+    const prevPayments = hasPrev ? sum(prevPoints, "payments") : payments;
+    const prevRevenue = hasPrev ? sum(prevPoints, "revenue") : revenue;
+
+    return {
+      clicks,
+      uniqueClicks: Math.round(clicks * 0.78),
+      payments,
+      revenue,
+      prev: { clicks: prevClicks, payments: prevPayments, revenue: prevRevenue },
+      plan: { clicks: 250 * days, revenue: 30_000 * days },
+    };
+  }, [range]);
+
+  const totals = useMemo<KpiTotals>(
+    () => withAdjust(period === "custom" ? rangeTotals : mockTotals[period]),
+    [period, rangeTotals, adjust],
+  );
+
+  const weekTotals = useMemo<KpiTotals>(
+    () => withAdjust(mockTotals.week),
+    [adjust],
+  );
+
+  const series = useMemo<MetricPoint[]>(() => {
+    const base: MetricPoint[] =
+      period === "custom"
+        ? mockDaily
+            .filter((p) => p.date >= range.from && p.date <= range.to)
+            .map(({ label, clicks, payments, revenue }) => ({ label, clicks, payments, revenue }))
+        : mockSeries[period];
+
+    if (base.length === 0) return [];
+    const last = base[base.length - 1];
+    const updated = [...base];
+    updated[base.length - 1] = {
+      ...last,
+      clicks: last.clicks + adjust.clicks,
+      payments: last.payments + adjust.payments,
+      revenue: last.revenue + adjust.revenue,
+    };
+    return updated;
+  }, [period, range, adjust]);
+
+  const weekSeries = useMemo<MetricPoint[]>(() => {
+    const base = mockSeries.week;
+    const last = base[base.length - 1];
+    const updated = [...base];
+    updated[base.length - 1] = {
+      ...last,
+      clicks: last.clicks + adjust.clicks,
+      payments: last.payments + adjust.payments,
+      revenue: last.revenue + adjust.revenue,
+    };
+    return updated;
+  }, [adjust]);
+
+  /* XP по правилам ТЗ §4.2: 1 переход = 1 XP, 1 оплата = 10 XP, 1000 ₽ = 5 XP */
+  const xp = useMemo(
+    () =>
+      Math.round(
+        mockXp + adjust.clicks * 1 + adjust.payments * 10 + (adjust.revenue / 1000) * 5,
+      ),
+    [adjust],
+  );
+
+  const addManualEntry = useCallback<AppContextValue["addManualEntry"]>(
+    (type, value) => {
+      if (!Number.isFinite(value) || value <= 0) return;
+      setAdjust((prev) => ({
+        clicks: prev.clicks + (type === "click" ? value : 0),
+        payments: prev.payments + (type === "payment" ? value : 0),
+        revenue: prev.revenue + (type === "revenue" ? value : 0),
+      }));
+
+      const messages: Record<typeof type, string> = {
+        click: `📈 +${value} переходов в KPI. Отличная работа!`,
+        payment: `✅ +${value} оплат(ы) засчитаны. Так держать!`,
+        revenue: `💰 +${new Intl.NumberFormat("ru-RU").format(value)} ₽ к выручке!`,
+      };
+      notify(messages[type]);
+    },
+    [notify],
+  );
+
+  const claimBonus = useCallback<AppContextValue["claimBonus"]>(
+    (id) => {
+      setBonuses((prev) =>
+        prev.map((b) => (b.id === id ? { ...b, status: "paid" } : b)),
+      );
+      notify("✅ Бонус отправлен на вывод! Зачисление — до 24 часов.");
+    },
+    [notify],
+  );
+
+  const addRefLink = useCallback<AppContextValue["addRefLink"]>(
+    (url, source) => {
+      setRefLinks((prev) => [
+        ...prev,
+        { id: `r${Date.now()}`, url, source: source || "Новая ссылка", clicks: 0 },
+      ]);
+      notify("🔗 Реферальная ссылка привязана к твоему Telegram ID!");
+    },
+    [notify],
+  );
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+  }, []);
+
+  const applyRange = useCallback<AppContextValue["applyRange"]>((next) => {
+    setRange(next);
+    setPeriod("custom");
+  }, []);
+
+  /* Аватар: локально (localStorage) + синхронизация с API (best-effort) */
+  const setAvatar = useCallback(
+    (dataUrl: string | null) => {
+      setAvatarState(dataUrl);
+      if (dataUrl) localStorage.setItem("mp-avatar", dataUrl);
+      else localStorage.removeItem("mp-avatar");
+      void uploadAvatar(user.id, dataUrl);
+    },
+    [user.id],
+  );
+
+  const value: AppContextValue = {
+    user,
+    avatar,
+    setAvatar,
+    period,
+    setPeriod,
+    range,
+    applyRange,
+    totals,
+    weekTotals,
+    series,
+    weekSeries,
+    xp,
+    bonuses,
+    refLinks,
+    addManualEntry,
+    claimBonus,
+    addRefLink,
+    toast,
+    notify,
+    dismissToast,
+    theme,
+    toggleTheme,
+  };
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+}
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error("useApp must be used within <AppProvider>");
+  return ctx;
+}
