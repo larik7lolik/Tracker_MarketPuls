@@ -30,7 +30,7 @@ const notificationSettings = [
 /** Экран 5: Профиль — ТЗ §7 (данные, должность, ссылки, настройки). */
 export function ProfilePage() {
   const navigate = useNavigate();
-  const { user, avatar, setAvatar, xp, refLinks, addRefLink, theme, toggleTheme, notify } = useApp();
+  const { user, avatar, setAvatar, xp, refLinks, addRefLink, theme, toggleTheme, notify, telegramAuthed } = useApp();
   const level = getLevelInfo(xp);
 
   /* Приоритет фото: загруженное → Telegram → инициалы */
@@ -240,7 +240,28 @@ export function ProfilePage() {
 
       {/* Статус интеграции с API */}
       <SectionTitle>Интеграция</SectionTitle>
+
+      {/* Авторизация через Telegram (ТЗ §9) */}
       <Card className="flex items-center justify-between py-3.5">
+        <div className="flex items-center gap-3">
+          <span className="text-lg">🔐</span>
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-ink">Вход через Telegram</p>
+            <p className="text-xs text-muted">
+              {telegramAuthed === null
+                ? "Отправляем подписанный initData…"
+                : telegramAuthed
+                  ? "JWT подтверждён сервером · действует 24 ч"
+                  : "Демо-режим: открыт вне Telegram или API офлайн"}
+            </p>
+          </div>
+        </div>
+        <Badge tone={telegramAuthed ? "growth" : "muted"}>
+          {telegramAuthed === null ? "…" : telegramAuthed ? "JWT" : "демо"}
+        </Badge>
+      </Card>
+
+      <Card className="mt-2.5 flex items-center justify-between py-3.5">
         <div className="flex items-center gap-3">
           <span
             className={cn(

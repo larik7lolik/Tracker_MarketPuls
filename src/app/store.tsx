@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { resolveTelegramUser, tg } from "@/shared/api/telegram";
+import { loginWithTelegram } from "@/shared/api/auth";
 import { uploadAvatar } from "@/shared/api/client";
 import { addDaysIso, daysBetween, todayIso } from "@/shared/lib/date";
 import { mockBonuses, mockDaily, mockRefLinks, mockTotals, mockUser, mockXp } from "@/entities/mocks";
@@ -48,7 +49,8 @@ interface AppContextValue {
   setPeriod: (p: KpiPeriod) => void;
   /** Выбран произвольный диапазон дат (ТЗ §2.3) */
   range: DateRange;
-  applyRange: (range: DateRange) => void;  totals: KpiTotals;
+  applyRange: (range: DateRange) => void;
+  totals: KpiTotals;
   /** Итоги за неделю — всегда для дашборда */
   weekTotals: KpiTotals;
   series: MetricPoint[];
@@ -69,6 +71,8 @@ interface AppContextValue {
   dismissToast: () => void;
   theme: Theme;
   toggleTheme: () => void;
+  /** true — JWT получен; false — демо-режим; null — вход ещё выполняется */
+  telegramAuthed: boolean | null;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -113,6 +117,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     document.documentElement.classList.toggle("dark", theme === "dark");
     localStorage.setItem("mp-theme", theme);
   }, [theme]);
+
+  /* Вход через Telegram: initData → JWT (тихо, best-effort) */
+  const [telegramAuthed, setTelegramAuthed] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    loginWithTelegram().then((ok) => {
+      if (!cancelled) setTelegramAuthed(ok);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const dismissToast = useCallback(() => setToast(null), []);
 
@@ -278,6 +294,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     user,
     avatar,
     setAvatar,
+    telegramAuthed,
     period,
     setPeriod,
     range,

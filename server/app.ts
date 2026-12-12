@@ -8,6 +8,7 @@
  * GET  /api/v1/users/:id/profile   — профиль маркетолога
  * POST /api/v1/users/:id/avatar    — загрузка/удаление аватара
  * POST /api/v1/auth/token          — выдача JWT с expiration
+ * POST /api/v1/auth/telegram       — вход через Telegram (initData → JWT)
  * POST /api/v1/notifications/email  — e-mail уведомления (ТЗ §6.2)
  * POST /api/v1/notifications/telegram — пуш от бота (ТЗ §6.2)
  * GET  /api/v1/admin/team          — [admin] KPI команды
@@ -22,13 +23,14 @@
  */
 import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { apiToken, isAuthorized, signJwt } from "./auth";
+import { apiToken, isAuthorized, signJwt, verifyJwtPayload } from "./auth";
 import { notifyOnEvent, sendTelegram } from "./bot";
 import { dbHealth } from "./db/postgres";
 import { cacheBackend, cacheGet, cacheSet } from "./db/redis";
 import { errorHandler, logger, requestLogger } from "./logger";
 import { composeBonusEmail, composeDigestEmail, sendEmail } from "./notifications";
 import { rateLimit } from "./rateLimit";
+import { telegramAuthMode, validateInitData } from "./telegramAuth";
 import {
   applyEvent,
   createUser,
@@ -73,8 +75,10 @@ function readRange(from: unknown, to: unknown): Range | null {
   return { from: fromMs, to: toMs };
 }
 
-/** Multi-tenant: компания текущего запроса. */
+/** Multi-tenant: компания из JWT (если вход через Telegram), иначе заголовок. */
 function companyOf(req: Request): string {
+  const fromJwt = verifyJwtPayload(bearer(req))?.company;
+  if (typeof fromJwt === "string" && fromJwt.trim()) return fromJwt.trim();
   const raw = req.headers["x-company-id"];
   return typeof raw === "string" && raw.trim() ? raw.trim() : "default";
 }
@@ -116,6 +120,7 @@ app.get("/api/v1/health", async (_req, res) => {
     storage: database.connected ? "postgresql" : "memory",
     cache: cacheBackend(),
     rate_limit: { general: "300/min", webhook: "120/min", auth: "10/min" },
+    telegram_auth: telegramAuthMode(),
     ...stats(),
   });
 });
@@ -129,6 +134,66 @@ app.post("/api/v1/auth/token", authLimit, (req, res) => {
   }
   const jwt = signJwt({ sub: String(client_id ?? "external-system") }, 3600);
   res.json({ access_token: jwt, token_type: "Bearer", expires_in: 3600 });
+});
+
+/* ---------- Вход через Telegram (валидация initData, ТЗ §9) ---------- */
+app.post("/api/v1/auth/telegram", authLimit, (req, res) => {
+  const { init_data } = req.body ?? {};
+  if (typeof init_data !== "string" || !init_data.trim()) {
+    res.status(400).json({ error: "init_data обязателен" });
+    return;
+  }
+
+  const result = validateInitData(init_data);
+  if (!result.ok) {
+    logger.warn("auth: telegram initData rejected", { error: result.error });
+    res.status(401).json({ error: result.error });
+    return;
+  }
+
+  const company = companyOf(req);
+  const tgUser = result.user;
+
+  /* Первый вход → автосоздание профиля (ТЗ §1.3: стартовая должность) */
+  let user = getUser(tgUser.id, company);
+  if (!user) {
+    const created = createUser({
+      telegramId: tgUser.id,
+      name: `${tgUser.first_name}${tgUser.last_name ? ` ${tgUser.last_name}` : ""}`.trim(),
+      company,
+    });
+    if (!created.ok) {
+      res.status(400).json({ error: created.error });
+      return;
+    }
+    user = created.user;
+    logger.info("auth: auto-provisioned user", {
+      telegramId: tgUser.id,
+      company,
+    });
+  }
+
+  const expiresIn = 24 * 3600;
+  const jwt = signJwt({ sub: String(tgUser.id), name: user.name, company }, expiresIn);
+
+  logger.info("auth: telegram login", {
+    telegramId: tgUser.id,
+    company,
+    mode: result.demo ? "demo" : "hmac",
+  });
+  res.json({
+    access_token: jwt,
+    token_type: "Bearer",
+    expires_in: expiresIn,
+    demo: result.demo,
+    user: {
+      telegramId: tgUser.id,
+      name: user.name,
+      position: user.position,
+      username: tgUser.username ?? null,
+      photo_url: tgUser.photo_url ?? null,
+    },
+  });
 });
 
 /* ---------- Webhook внешних систем (ТЗ §5.1) ---------- */

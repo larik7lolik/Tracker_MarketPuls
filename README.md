@@ -75,6 +75,7 @@ server/              # REST API + webhook (ТЗ §5, «Этап 2»)
 | `GET` | `/api/v1/rating?period` | Рейтинг команды |
 | `GET` | `/api/v1/users/:id/profile` | Профиль (маппинг ссылка ↔ Telegram ID) |
 | `POST` | `/api/v1/auth/token` | Выдача JWT (HS256, 1 час) |
+| `POST` | `/api/v1/auth/telegram` | **Вход через Telegram**: initData → JWT (24 ч) |
 | `POST` | `/api/v1/notifications/email` | E-mail: бонус / еженедельная сводка |
 | `POST` | `/api/v1/notifications/telegram` | Пуш от бота в чат |
 | `GET` | `/api/v1/admin/team` | [admin] KPI команды за период |
@@ -98,13 +99,19 @@ Multi-tenant: заголовок `X-Company-Id` (по умолчанию `defaul
 }
 ```
 
-Авторизация: `Authorization: Bearer dev-token` (или JWT). XP начисляется по правилам
-ТЗ §4.2 автоматически. Хранилище — in-memory (в production заменяется на PostgreSQL,
-см. `.env.example`).
+Авторизация: `Authorization: Bearer dev-token` (или JWT). Вход через Telegram:
+мини-апп отправляет подписанный `init_data` → сервер проверяет HMAC-SHA256
+(секрет `HMAC("WebAppData", MP_BOT_TOKEN)`) и выдаёт JWT на 24 часа. Первый
+вход автоматически создаёт профиль (должность «Стажёр-маркетолог»), компания
+берётся из JWT — подделать заголовком `X-Company-Id` нельзя. Без `MP_BOT_TOKEN`
+работает демо-режим (поля `telegram_auth: demo` в `/health`). JWT не даёт
+админ-доступ — для него нужен `X-Admin-Token`.
+XP начисляется по правилам ТЗ §4.2 автоматически. Хранилище — in-memory
+(в production заменяется на PostgreSQL, см. `.env.example`).
 
 ## MVP-функционал (ТЗ §8)
 
-- ✅ Авторизация через Telegram SDK (+ демо-режим в браузере)
+- ✅ Вход через Telegram (валидация initData, JWT, автосоздание профиля; демо-режим в браузере)
 - ✅ Профиль с должностью и Telegram ID
 - ✅ KPI: переходы, оплаты, выручка, конверсия, средний чек
 - ✅ Фильтры периодов: сегодня / неделя / месяц

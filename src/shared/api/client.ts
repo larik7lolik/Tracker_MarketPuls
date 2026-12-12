@@ -3,6 +3,7 @@
  * Если сервер недоступен — фронтенд работает на моковых данных (демо-режим).
  */
 import type { FixedPeriod, KpiPlan, RatingEntry, RatingPeriod } from "@/entities/types";
+import { authToken } from "./auth";
 
 const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:3001";
 const TIMEOUT_MS = 2500;
@@ -13,7 +14,7 @@ async function request<T>(path: string): Promise<T | null> {
   try {
     const res = await fetch(`${API_BASE}/api/v1${path}`, {
       signal: controller.signal,
-      headers: { Authorization: `Bearer ${import.meta.env.VITE_API_TOKEN ?? "dev-token"}` },
+      headers: { Authorization: `Bearer ${authToken()}` },
     });
     if (!res.ok) return null;
     return (await res.json()) as T;
@@ -70,7 +71,7 @@ async function adminRequest<T>(path: string, init?: RequestInit): Promise<T | nu
       signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${import.meta.env.VITE_API_TOKEN ?? "dev-token"}`,
+        Authorization: `Bearer ${authToken()}`,
         "X-Admin-Token": ADMIN_TOKEN,
         "X-Company-Id": "default",
         ...(init?.headers ?? {}),
@@ -148,7 +149,7 @@ export async function uploadAvatar(
       signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${import.meta.env.VITE_API_TOKEN ?? "dev-token"}`,
+        Authorization: `Bearer ${authToken()}`,
         "X-Company-Id": "default",
       },
       body: JSON.stringify({ avatar_base64: avatar }),

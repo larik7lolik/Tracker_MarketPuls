@@ -18,6 +18,8 @@ export interface TelegramWebApp {
   close?(): void;
   colorScheme?: "light" | "dark";
   themeParams?: Record<string, string>;
+  /** Подписанная Telegram строка initData (пусто вне мини-аппа). */
+  initData?: string;
   initDataUnsafe?: { user?: TelegramUser };
   HapticFeedback?: {
     impactOccurred(style: "light" | "medium" | "heavy"): void;
@@ -38,6 +40,11 @@ export const tg: TelegramWebApp | undefined =
 export function initTelegram(): void {
   tg?.ready();
   tg?.expand();
+}
+
+/** Подписанная строка initData для авторизации на сервере ("" вне Telegram). */
+export function getInitData(): string {
+  return tg?.initData ?? "";
 }
 
 /** Тактильный отклик (если доступен) — не падаем в демо-режиме. */

@@ -27,10 +27,12 @@ export function signJwt(
   return `${header}.${body}.${signature}`;
 }
 
-/** Проверяет подпись и срок действия токена. */
-export function verifyJwt(token: string): boolean {
+/** Возвращает полезную нагрузку JWT, если подпись и срок валидны. */
+export function verifyJwtPayload(
+  token: string,
+): Record<string, unknown> | null {
   const parts = token.split(".");
-  if (parts.length !== 3) return false;
+  if (parts.length !== 3) return null;
 
   const [header, body, signature] = parts;
   const expected = createHmac("sha256", secret)
@@ -39,14 +41,21 @@ export function verifyJwt(token: string): boolean {
 
   const a = Buffer.from(signature);
   const b = Buffer.from(expected);
-  if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
 
   try {
     const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
-    return typeof payload.exp === "number" && payload.exp > Date.now() / 1000;
+    return typeof payload.exp === "number" && payload.exp > Date.now() / 1000
+      ? payload
+      : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** Проверяет подпись и срок действия токена. */
+export function verifyJwt(token: string): boolean {
+  return verifyJwtPayload(token) !== null;
 }
 
 /** Authorization: Bearer <apiToken | JWT>. */
